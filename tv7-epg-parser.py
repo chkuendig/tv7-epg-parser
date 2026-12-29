@@ -23,6 +23,20 @@ MIN_REFRESH_AGE = 6*60*60
 KEEP_PAST = timedelta(hours=6)
 TMP_FOLDER = "tmp/"
 TVH_XMLTV_SOCKET = "epggrab/xmltv.sock"
+# XMLTV requires programme children in DTD order, independent of JSON key
+# order. The channel field emits <language> as well as setting the channel ID.
+PROGRAMME_FIELDS = (
+    'timeslot', 'title', 'sub_title', 'desc', 'credits', 'date', 'categories',
+    'channel', 'icons', 'country', 'episode_num', 'episode_num_system',
+    'premiere', 'subtitles', 'rating', 'star_rating',
+)
+CREDIT_ORDER = {
+    role: index for index, role in enumerate((
+        'director', 'actor', 'writer', 'adapter', 'producer', 'composer',
+        'editor', 'presenter', 'commentator', 'guest',
+    ))
+}
+
 arg_parser = argparse.ArgumentParser(
     description='fetch epg data from init7 and return it')
 arg_parser.add_argument('--debug', '-d', action='store_true',
@@ -62,10 +76,11 @@ def addProgrammes(root_elem, programme_data, cutoff):
     for result in programme_data:
         programme = etree.Element("programme")
         skip = False
-        for key, value in result.items():
-            if key == 'pk':
+        for key in PROGRAMME_FIELDS:
+            if key not in result:
                 continue
-            elif key == 'timeslot':
+            value = result[key]
+            if key == 'timeslot':
                 startTime = dateutil.parser.isoparse(value['lower'])
                 stopTime = dateutil.parser.isoparse(value['upper'])
 
@@ -85,7 +100,6 @@ def addProgrammes(root_elem, programme_data, cutoff):
                 programme.set("channel",value['canonical_name'])
                 lang = etree.SubElement(programme, "language")
                 lang.text = value['language']
-                programme.append(lang)
                 continue
             elif key == 'title':
                 title_elem = etree.SubElement(programme, "title")
@@ -118,20 +132,17 @@ def addProgrammes(root_elem, programme_data, cutoff):
                     category_elem.set("src", icon_url)
             elif key == 'credits' and value:
                 credits_elem = etree.SubElement(programme, "credits")
-                for credit in value:
+                # Preserve the billing order within each role.
+                for credit in sorted(value, key=lambda c: CREDIT_ORDER.get(
+                        c['position'], len(CREDIT_ORDER))):
                     credit_elem = etree.SubElement(
                         credits_elem, credit['position'])
                     credit_elem.text = credit['name']
-            elif key == 'rating_system' and value:
-                rating_elem = programme.find('rating')
-                if rating_elem is None:
-                    rating_elem = etree.SubElement(programme, 'rating')
-                rating_elem.set("system", value)
             elif key == 'rating' and value:
-                rating_elem = programme.find('rating')
-                if rating_elem is None:
-                    rating_elem = etree.SubElement(programme, 'rating')
-                rating_elem.text = value
+                rating_elem = etree.SubElement(programme, 'rating')
+                if result.get('rating_system'):
+                    rating_elem.set("system", result['rating_system'])
+                etree.SubElement(rating_elem, 'value').text = value
             elif key == 'episode_num_system' and value:
                 episode_num_elem = programme.find('episode-num')
                 if episode_num_elem is None:
@@ -151,10 +162,10 @@ def addProgrammes(root_elem, programme_data, cutoff):
             elif key == 'subtitles' and value:
                 subtitles_elem = etree.SubElement(programme, 'subtitles')
                 if not isinstance(value, (bool)):
-                    subtitles_elem.text = value
+                    etree.SubElement(subtitles_elem, 'language').text = value
             elif key == 'star_rating' and value:
                 star_rating_elem = etree.SubElement(programme, 'star-rating')
-                star_rating_elem.text = value
+                etree.SubElement(star_rating_elem, 'value').text = value
         if skip:
             continue
         root_elem.append(programme)
